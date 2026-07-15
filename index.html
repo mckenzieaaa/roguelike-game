@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>地牢深渊 - Roguelike 肉鸽游戏</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="game-container">
+        <!-- 侧边栏 -->
+        <div id="sidebar">
+            <div id="game-title">⚔️ 地牢深渊</div>
+            <div class="stat-panel">
+                <div class="stat-item">
+                    <span class="stat-label">❤️ 生命值</span>
+                    <div class="stat-bar-bg">
+                        <div id="hp-bar" class="stat-bar hp-bar"></div>
+                    </div>
+                    <span id="hp-text" class="stat-value">100/100</span>
+                </div>
+                <div class="stat-item">
+                    <span class="stat-label">⚡ 等级</span>
+                    <span id="level-text" class="stat-value">Lv.1</span>
+                </div>
+                <div class="stat-item">
+                    <span class="stat-label">✨ 经验</span>
+                    <div class="stat-bar-bg">
+                        <div id="xp-bar" class="stat-bar xp-bar"></div>
+                    </div>
+                    <span id="xp-text" class="stat-value">0/30</span>
+                </div>
+                <div class="stat-item">
+                    <span class="stat-label">🗡️ 攻击力</span>
+                    <span id="atk-text" class="stat-value">5</span>
+                </div>
+                <div class="stat-item">
+                    <span class="stat-label">🛡️ 防御力</span>
+                    <span id="def-text" class="stat-value">2</span>
+                </div>
+                <div class="stat-item">
+                    <span class="stat-label">🏔️ 层数</span>
+                    <span id="floor-text" class="stat-value">第 1 层</span>
+                </div>
+                <div class="stat-item">
+                    <span class="stat-label">💰 金币</span>
+                    <span id="gold-text" class="stat-value">0</span>
+                </div>
+            </div>
+            <div id="inventory">
+                <h3>🎒 背包</h3>
+                <div id="inv-slots"></div>
+            </div>
+            <div id="message-log">
+                <h3>📜 战斗日志</h3>
+                <div id="log-content"></div>
+            </div>
+        </div>
+
+        <!-- 游戏地图 -->
+        <div id="map-container">
+            <canvas id="game-canvas"></canvas>
+        </div>
+    </div>
+
+    <!-- 游戏结束弹窗 -->
+    <div id="game-over-modal" class="modal hidden">
+        <div class="modal-content">
+            <h2 id="modal-title">游戏结束</h2>
+            <p id="modal-message"></p>
+            <div id="modal-stats"></div>
+            <button id="restart-btn">🔄 重新开始</button>
+        </div>
+    </div>
+
+    <!-- 升级弹窗 -->
+    <div id="levelup-modal" class="modal hidden">
+        <div class="modal-content">
+            <h2>🎉 升级了！</h2>
+            <p>选择一个属性提升：</p>
+            <div id="upgrade-choices"></div>
+        </div>
+    </div>
+
+    <!-- 道具弹窗 -->
+    <div id="item-modal" class="modal hidden">
+        <div class="modal-content">
+            <h2 id="item-title">发现道具！</h2>
+            <p id="item-description"></p>
+            <div id="item-actions"></div>
+        </div>
+    </div>
+
+    <!-- 操作提示 -->
+    <div id="controls-hint">
+        <span>🕹️ WASD/方向键 移动</span>
+        <span>🖱️ 点击敌人攻击</span>
+        <span>1-5 使用道具</span>
+        <span>Space 等待回合</span>
+    </div>
+
+    <script src="game.js"></script>
+</body>
+</html>
