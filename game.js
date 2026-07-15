@@ -6,7 +6,7 @@ const canvas = document.getElementById('game-canvas');
 const ctx = canvas.getContext('2d');
 
 // ---------- 常量 ----------
-const TILE_SIZE = 24;
+const TILE_SIZE = 32;
 const MAP_WIDTH = 35;
 const MAP_HEIGHT = 27;
 const FOV_RADIUS = 8;
@@ -35,12 +35,15 @@ const ENTITY = {
 };
 
 // ---------- 游戏状态 ----------
-let gameState = 'playing'; // playing | gameover | victory
+let gameState = 'loading'; // loading | playing | gameover | levelup
 let floor = 1;
 let turn = 0;
 let map = [];
 let entities = [];
 let messages = [];
+let playerDirection = 'front'; // front | back | left | right
+let walkFrame = 0;
+let walkTimer = 0;
 
 // ---------- 玩家 ----------
 let player = {
@@ -58,26 +61,87 @@ let player = {
     maxInventory: 5,
 };
 
+// ---------- 精灵图系统 ----------
+const SPRITE_PATHS = {
+    player: 'sprites/player.png',
+    slime: 'sprites/slime.png',
+    bat: 'sprites/bat.png',
+    skeleton: 'sprites/skeleton.png',
+    goblin: 'sprites/goblin.png',
+    orc: 'sprites/orc.png',
+    boss: 'sprites/boss.png',
+    wall: 'sprites/wall.png',
+    potion_hp: 'sprites/slime.png', // 道具用现有图占位
+    potion_str: 'sprites/slime.png',
+    weapon: 'sprites/slime.png',
+    armor: 'sprites/slime.png',
+    gold: 'sprites/slime.png',
+};
+
+const spriteImages = {};
+let spritesLoaded = 0;
+let totalSprites = 0;
+
+function preloadSprites() {
+    totalSprites = Object.keys(SPRITE_PATHS).length;
+    return new Promise((resolve) => {
+        for (const key in SPRITE_PATHS) {
+            const img = new Image();
+            img.onload = () => {
+                spritesLoaded++;
+                if (spritesLoaded === totalSprites) resolve();
+            };
+            img.onerror = () => {
+                spritesLoaded++;
+                if (spritesLoaded === totalSprites) resolve();
+            };
+            img.src = SPRITE_PATHS[key];
+            spriteImages[key] = img;
+        }
+    });
+}
+
+// 从精灵图中切出某帧 (列, 行)
+function drawSpriteFrame(img, col, row, cols, rows, dx, dy, size) {
+    if (img.complete && img.naturalWidth > 0) {
+        const sw = img.naturalWidth / cols;
+        const sh = img.naturalHeight / rows;
+        const sx = col * sw;
+        const sy = row * sh;
+        ctx.drawImage(img, sx, sy, sw, sh, dx, dy, size, size);
+    }
+}
+
+function drawSprite(img, dx, dy, size) {
+    if (img.complete && img.naturalWidth > 0) {
+        ctx.drawImage(img, dx, dy, size, size);
+    } else {
+        // 加载失败时的占位
+        ctx.fillStyle = '#555';
+        ctx.fillRect(dx + 2, dy + 2, size - 4, size - 4);
+    }
+}
+
 // ---------- 怪物定义 ----------
 const ENEMY_TYPES = {
-    slime: { name: '史莱姆', char: '🟢', color: '#2ecc71', hp: 15, attack: 3, defense: 0, xp: 10, gold: 5 },
-    bat: { name: '蝙蝠', char: '🦇', color: '#9b59b6', hp: 10, attack: 4, defense: 1, xp: 8, gold: 3 },
-    skeleton: { name: '骷髅兵', char: '💀', color: '#bdc3c7', hp: 25, attack: 5, defense: 2, xp: 15, gold: 10 },
-    goblin: { name: '哥布林', char: '👺', color: '#e67e22', hp: 20, attack: 4, defense: 1, xp: 12, gold: 15 },
-    orc: { name: '兽人', char: '👹', color: '#c0392b', hp: 40, attack: 8, defense: 3, xp: 25, gold: 20 },
-    boss: { name: '深渊领主', char: '👿', color: '#e74c3c', hp: 80, attack: 12, defense: 5, xp: 100, gold: 50 },
+    slime: { name: '史莱姆', color: '#2ecc71', hp: 15, attack: 3, defense: 0, xp: 10, gold: 5, sprite: 'slime' },
+    bat: { name: '蝙蝠', color: '#9b59b6', hp: 10, attack: 4, defense: 1, xp: 8, gold: 3, sprite: 'bat' },
+    skeleton: { name: '骷髅兵', color: '#bdc3c7', hp: 25, attack: 5, defense: 2, xp: 15, gold: 10, sprite: 'skeleton' },
+    goblin: { name: '哥布林', color: '#e67e22', hp: 20, attack: 4, defense: 1, xp: 12, gold: 15, sprite: 'goblin' },
+    orc: { name: '兽人', color: '#c0392b', hp: 40, attack: 8, defense: 3, xp: 25, gold: 20, sprite: 'orc' },
+    boss: { name: '深渊领主', color: '#e74c3c', hp: 80, attack: 12, defense: 5, xp: 100, gold: 50, sprite: 'boss' },
 };
 
 // ---------- 道具定义 ----------
 const ITEM_DEFS = {
-    potion_hp: { name: '生命药水', char: '❤️', desc: '恢复 30 点生命值', type: 'consumable' },
-    potion_str: { name: '力量药水', char: '💪', desc: '永久增加 3 点攻击力', type: 'consumable' },
-    weapon: { name: '铁剑', char: '⚔️', desc: '攻击力 +5', type: 'equipment', stat: 'attack', value: 5 },
-    armor: { name: '皮甲', char: '🛡️', desc: '防御力 +3', type: 'equipment', stat: 'defense', value: 3 },
-    gold: { name: '金币', char: '💰', desc: '', type: 'gold' },
+    potion_hp: { name: '生命药水', char: '❤️', desc: '恢复 30 点生命值', type: 'consumable', color: '#e74c3c' },
+    potion_str: { name: '力量药水', char: '💪', desc: '永久增加 3 点攻击力', type: 'consumable', color: '#e67e22' },
+    weapon: { name: '铁剑', char: '⚔️', desc: '攻击力 +5', type: 'equipment', stat: 'attack', value: 5, color: '#3498db' },
+    armor: { name: '皮甲', char: '🛡️', desc: '防御力 +3', type: 'equipment', stat: 'defense', value: 3, color: '#9b59b6' },
+    gold: { name: '金币', char: '💰', desc: '', type: 'gold', color: '#f1c40f' },
 };
 
-// ---------- 音效（简单的 beep）----------
+// ---------- 音效 ----------
 function playBeep(freq, duration, type = 'square') {
     try {
         const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -85,7 +149,7 @@ function playBeep(freq, duration, type = 'square') {
         const gain = audioCtx.createGain();
         osc.type = type;
         osc.frequency.value = freq;
-        gain.gain.value = 0.08;
+        gain.gain.value = 0.06;
         osc.connect(gain);
         gain.connect(audioCtx.destination);
         osc.start();
@@ -145,7 +209,6 @@ function generateMap() {
     map = [];
     entities = [];
 
-    // 初始化全墙
     for (let y = 0; y < MAP_HEIGHT; y++) {
         map[y] = [];
         for (let x = 0; x < MAP_WIDTH; x++) {
@@ -153,7 +216,6 @@ function generateMap() {
         }
     }
 
-    // BSP 树生成房间
     const rooms = [];
     function splitRoom(x, y, w, h, depth) {
         if (depth > 4 || w < 6 || h < 6) {
@@ -179,7 +241,6 @@ function generateMap() {
 
     splitRoom(1, 1, MAP_WIDTH - 2, MAP_HEIGHT - 2, 0);
 
-    // 雕刻房间
     for (const room of rooms) {
         const rx = room.x + 1;
         const ry = room.y + 1;
@@ -192,7 +253,6 @@ function generateMap() {
         }
     }
 
-    // 连接房间（走廊）
     for (let i = 1; i < rooms.length; i++) {
         const a = rooms[i - 1];
         const b = rooms[i];
@@ -216,35 +276,25 @@ function generateMap() {
         }
     }
 
-    // 放置玩家（第一个房间）
     const startRoom = rooms[0];
     player.x = Math.floor(startRoom.x + startRoom.w / 2);
     player.y = Math.floor(startRoom.y + startRoom.h / 2);
+    playerDirection = 'front';
 
-    // 放置楼梯（最后一个房间）
     const endRoom = rooms[rooms.length - 1];
     const stairsX = Math.floor(endRoom.x + endRoom.w / 2);
     const stairsY = Math.floor(endRoom.y + endRoom.h / 2);
     map[stairsY][stairsX] = TILE.STAIRS;
 
-    // 生成敌人
-    const enemyPool = floor >= 8 ? ['orc', 'skeleton', 'goblin', 'bat', 'slime'] :
-        floor >= 5 ? ['skeleton', 'goblin', 'bat', 'slime'] :
-            floor >= 3 ? ['goblin', 'bat', 'slime'] :
-                ['bat', 'slime'];
-
     const enemyCount = Math.min(5 + floor * 2, 20);
-
     for (let i = 0; i < enemyCount; i++) {
         spawnEntity(randomEnemyType(), rooms);
     }
 
-    // 最终 Boss（每 5 层）
     if (floor % 5 === 0) {
         spawnEntity('boss', [rooms[rooms.length - 1]]);
     }
 
-    // 生成道具
     const itemCount = 3 + Math.floor(floor / 2);
     const itemTypes = ['potion_hp', 'potion_hp', 'potion_str', 'weapon', 'armor', 'gold', 'gold', 'gold'];
     for (let i = 0; i < itemCount; i++) {
@@ -287,7 +337,6 @@ function getEntityStats(type) {
         const scaling = 1 + (floor - 1) * 0.15;
         return {
             name: base.name,
-            char: base.char,
             color: base.color,
             hp: Math.floor(base.hp * scaling),
             maxHp: Math.floor(base.hp * scaling),
@@ -296,6 +345,7 @@ function getEntityStats(type) {
             xp: Math.floor(base.xp * scaling),
             gold: Math.floor(base.gold * scaling),
             isEnemy: true,
+            sprite: base.sprite,
         };
     }
     if (ITEM_DEFS[type]) {
@@ -303,33 +353,29 @@ function getEntityStats(type) {
         return {
             name: def.name,
             char: def.char,
-            color: '#f1c40f',
+            color: def.color,
             isItem: true,
             itemType: type,
-            ...def,
         };
     }
     return {};
 }
 
-// ---------- 寻路 AI ----------
+// ---------- 敌人 AI ----------
 function enemyTurn(entity) {
     const dx = player.x - entity.x;
     const dy = player.y - entity.y;
     const dist = Math.abs(dx) + Math.abs(dy);
 
-    // 相邻则攻击
     if (dist === 1) {
         attackEntity(entity, player);
         return;
     }
 
-    // 视线范围内追踪玩家
     if (dist <= 6) {
         const moves = [];
         if (dx !== 0) moves.push({ x: entity.x + Math.sign(dx), y: entity.y });
         if (dy !== 0) moves.push({ x: entity.x, y: entity.y + Math.sign(dy) });
-        // 随机决定先水平还是垂直
         if (Math.random() > 0.5) moves.reverse();
 
         for (const move of moves) {
@@ -340,7 +386,6 @@ function enemyTurn(entity) {
             }
         }
     } else {
-        // 随机游荡
         const dirs = [
             { dx: 0, dy: -1 }, { dx: 0, dy: 1 },
             { dx: -1, dy: 0 }, { dx: 1, dy: 0 },
@@ -362,7 +407,6 @@ function canMoveTo(x, y, entity) {
     if (x < 0 || x >= MAP_WIDTH || y < 0 || y >= MAP_HEIGHT) return false;
     if (map[y][x] === TILE.WALL) return false;
     if (x === player.x && y === player.y) return false;
-    // 检查是否与其他实体重叠
     for (const e of entities) {
         if (e !== entity && e.x === x && e.y === y && e.isEnemy) return false;
     }
@@ -426,24 +470,9 @@ function showLevelUpModal() {
     const choices = document.getElementById('upgrade-choices');
 
     const options = [
-        {
-            name: '💪 力量强化',
-            desc: '攻击力 +3',
-            apply: () => { player.attack += 3; },
-        },
-        {
-            name: '🛡️ 铁壁防御',
-            desc: '防御力 +2',
-            apply: () => { player.defense += 2; },
-        },
-        {
-            name: '❤️ 生命源泉',
-            desc: '最大生命值 +20（并恢复 20 HP）',
-            apply: () => {
-                player.maxHp += 20;
-                player.hp = Math.min(player.hp + 20, player.maxHp);
-            },
-        },
+        { name: '💪 力量强化', desc: '攻击力 +3', apply: () => { player.attack += 3; } },
+        { name: '🛡️ 铁壁防御', desc: '防御力 +2', apply: () => { player.defense += 2; } },
+        { name: '❤️ 生命源泉', desc: '最大生命值 +20（并恢复 20 HP）', apply: () => { player.maxHp += 20; player.hp = Math.min(player.hp + 20, player.maxHp); } },
     ];
 
     choices.innerHTML = options.map((opt, i) => `
@@ -542,14 +571,9 @@ function gameOver() {
         ⚡ 角色等级：Lv.${player.level}<br>
         🗡️ 攻击力：${player.attack}<br>
         🛡️ 防御力：${player.defense}<br>
-        💰 金币：${player.gold}<br>
-        🏆 击杀总数：${calculateKills()}
+        💰 金币：${player.gold}
     `;
     modal.classList.remove('hidden');
-}
-
-function calculateKills() {
-    return Math.floor((player.level - 1) * 3 + floor * 2);
 }
 
 // ---------- 渲染 ----------
@@ -564,107 +588,163 @@ function drawGame() {
         for (let x = 0; x < MAP_WIDTH; x++) {
             const px = x * TILE_SIZE;
             const py = y * TILE_SIZE;
-
-            // 视野检查
             const dist = Math.sqrt((x - player.x) ** 2 + (y - player.y) ** 2);
             const visible = dist <= FOV_RADIUS;
 
             if (!visible) {
-                // 探索过的区域显示暗色
-                ctx.fillStyle = '#0d0d1a';
+                ctx.fillStyle = '#0a0a12';
                 ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
                 continue;
             }
 
             const brightness = 1 - dist / FOV_RADIUS;
+            const alpha = 0.5 + brightness * 0.5;
 
             if (map[y][x] === TILE.WALL) {
-                ctx.fillStyle = `rgba(44, 62, 80, ${0.5 + brightness * 0.5})`;
-                ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
-                ctx.fillStyle = `rgba(30, 40, 55, ${0.4 + brightness * 0.4})`;
-                ctx.fillRect(px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2);
-                // 墙壁纹理
-                ctx.fillStyle = `rgba(52, 73, 94, ${0.3 + brightness * 0.3})`;
-                ctx.fillRect(px + 2, py + 2, 2, 2);
-                ctx.fillRect(px + TILE_SIZE - 4, py + TILE_SIZE - 4, 2, 2);
+                // 用墙的精灵图
+                if (spriteImages.wall && spriteImages.wall.complete) {
+                    ctx.globalAlpha = alpha;
+                    drawSprite(spriteImages.wall, px, py, TILE_SIZE);
+                    ctx.globalAlpha = 1;
+                } else {
+                    ctx.fillStyle = `rgba(44, 62, 80, ${alpha})`;
+                    ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+                }
             } else if (map[y][x] === TILE.STAIRS) {
-                ctx.fillStyle = `rgba(26, 26, 46, ${0.7 + brightness * 0.3})`;
+                ctx.fillStyle = `rgba(26, 26, 46, ${alpha})`;
                 ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
-                ctx.font = `${TILE_SIZE - 2}px serif`;
+                // 楼梯装饰
+                ctx.fillStyle = `rgba(155, 89, 182, ${alpha})`;
+                ctx.fillRect(px + 4, py + 8, TILE_SIZE - 8, 2);
+                ctx.fillRect(px + 4, py + 14, TILE_SIZE - 8, 2);
+                ctx.fillRect(px + 4, py + 20, TILE_SIZE - 8, 2);
+                // 箭头
+                ctx.fillStyle = `rgba(187, 134, 252, ${alpha})`;
+                ctx.font = 'bold 18px sans-serif';
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
-                ctx.fillText('⬇️', px + TILE_SIZE / 2, py + TILE_SIZE / 2);
+                ctx.fillText('▼', px + TILE_SIZE / 2, py + TILE_SIZE / 2 + 2);
             } else {
-                ctx.fillStyle = `rgba(26, 26, 46, ${0.5 + brightness * 0.5})`;
+                // 地板 - 用深色块
+                ctx.fillStyle = `rgba(35, 30, 45, ${alpha})`;
                 ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
-                // 地面纹理
-                ctx.fillStyle = `rgba(30, 30, 50, ${0.2 + brightness * 0.2})`;
-                ctx.fillRect(px + 2, py + 2, 1, 1);
-                ctx.fillRect(px + TILE_SIZE - 3, py + TILE_SIZE - 3, 1, 1);
+                // 加点纹理
+                if ((x + y) % 2 === 0) {
+                    ctx.fillStyle = `rgba(45, 40, 55, ${alpha * 0.5})`;
+                    ctx.fillRect(px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+                }
             }
         }
     }
 
-    // 绘制实体
+    // 绘制敌人
     for (const e of entities) {
+        if (!e.isEnemy) continue;
         const dist = Math.sqrt((e.x - player.x) ** 2 + (e.y - player.y) ** 2);
         if (dist > FOV_RADIUS) continue;
 
         const px = e.x * TILE_SIZE;
         const py = e.y * TILE_SIZE;
+        const brightness = 1 - dist / FOV_RADIUS;
+        const alpha = 0.6 + brightness * 0.4;
 
-        if (e.isEnemy) {
-            // 敌人光晕
-            ctx.fillStyle = e.color + '33';
-            ctx.beginPath();
-            ctx.arc(px + TILE_SIZE / 2, py + TILE_SIZE / 2, TILE_SIZE / 2 + 2, 0, Math.PI * 2);
-            ctx.fill();
+        // 血条
+        const hpRatio = e.hp / e.maxHp;
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+        ctx.fillRect(px, py - 4, TILE_SIZE, 3);
+        ctx.fillStyle = hpRatio > 0.5 ? '#2ecc71' : hpRatio > 0.25 ? '#f39c12' : '#e74c3c';
+        ctx.fillRect(px, py - 4, TILE_SIZE * hpRatio, 3);
 
-            // 敌人身体
+        // 敌人精灵图
+        const spriteImg = spriteImages[e.sprite];
+        if (spriteImg && spriteImg.complete) {
+            ctx.globalAlpha = alpha;
+            // Boss 稍大
+            if (e.type === 'boss') {
+                drawSprite(spriteImg, px - 4, py - 4, TILE_SIZE + 8);
+            } else {
+                drawSprite(spriteImg, px, py, TILE_SIZE);
+            }
+            ctx.globalAlpha = 1;
+        } else {
+            // fallback
             ctx.fillStyle = e.color;
-            ctx.fillRect(px + 3, py + 3, TILE_SIZE - 6, TILE_SIZE - 6);
-
-            // 血条
-            const hpRatio = e.hp / e.maxHp;
-            ctx.fillStyle = '#333';
-            ctx.fillRect(px, py - 6, TILE_SIZE, 3);
-            ctx.fillStyle = hpRatio > 0.5 ? '#2ecc71' : hpRatio > 0.25 ? '#f39c12' : '#e74c3c';
-            ctx.fillRect(px, py - 6, TILE_SIZE * hpRatio, 3);
-        } else if (e.isItem) {
-            // 道具光晕
-            ctx.fillStyle = '#f1c40f33';
-            ctx.beginPath();
-            ctx.arc(px + TILE_SIZE / 2, py + TILE_SIZE / 2, TILE_SIZE / 2 + 1, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.font = `${TILE_SIZE - 4}px serif`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(e.char, px + TILE_SIZE / 2, py + TILE_SIZE / 2);
+            ctx.globalAlpha = alpha;
+            ctx.fillRect(px + 4, py + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+            ctx.globalAlpha = 1;
         }
+    }
+
+    // 绘制道具
+    for (const e of entities) {
+        if (!e.isItem) continue;
+        const dist = Math.sqrt((e.x - player.x) ** 2 + (e.y - player.y) ** 2);
+        if (dist > FOV_RADIUS) continue;
+
+        const px = e.x * TILE_SIZE;
+        const py = e.y * TILE_SIZE;
+        const brightness = 1 - dist / FOV_RADIUS;
+
+        // 道具光晕
+        const glowAlpha = (Math.sin(Date.now() / 300) * 0.2 + 0.5) * brightness;
+        const gradient = ctx.createRadialGradient(
+            px + TILE_SIZE / 2, py + TILE_SIZE / 2, 2,
+            px + TILE_SIZE / 2, py + TILE_SIZE / 2, TILE_SIZE
+        );
+        gradient.addColorStop(0, `rgba(241, 196, 15, ${glowAlpha})`);
+        gradient.addColorStop(1, 'rgba(241, 196, 15, 0)');
+        ctx.fillStyle = gradient;
+        ctx.fillRect(px - 4, py - 4, TILE_SIZE + 8, TILE_SIZE + 8);
+
+        // 道具图标（圆圈 + 字符）
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+        ctx.beginPath();
+        ctx.arc(px + TILE_SIZE / 2, py + TILE_SIZE / 2, TILE_SIZE / 2 - 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = e.color;
+        ctx.beginPath();
+        ctx.arc(px + TILE_SIZE / 2, py + TILE_SIZE / 2, TILE_SIZE / 2 - 6, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.font = '16px serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(e.char, px + TILE_SIZE / 2, py + TILE_SIZE / 2 + 1);
     }
 
     // 绘制玩家
     const ppx = player.x * TILE_SIZE;
     const ppy = player.y * TILE_SIZE;
-    // 玩家光晕
-    ctx.fillStyle = '#2ecc7133';
-    ctx.beginPath();
-    ctx.arc(ppx + TILE_SIZE / 2, ppy + TILE_SIZE / 2, TILE_SIZE / 2 + 4, 0, Math.PI * 2);
-    ctx.fill();
-    // 玩家
-    ctx.fillStyle = player.color || '#2ecc71';
-    ctx.fillRect(ppx + 2, ppy + 2, TILE_SIZE - 4, TILE_SIZE - 4);
-    ctx.font = `${TILE_SIZE - 6}px serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('🧙', ppx + TILE_SIZE / 2, ppy + TILE_SIZE / 2);
-
-    // 玩家名字
-    ctx.fillStyle = '#fff';
-    ctx.font = '8px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('勇者', ppx + TILE_SIZE / 2, ppy - 8);
+    const playerImg = spriteImages.player;
+    if (playerImg && playerImg.complete) {
+        // 玩家精灵图是 3列 × 4行
+        // 第 0 行: 朝前 (front)
+        // 第 1 行: 中间是背面 (back)
+        // 第 2 行: 朝左 (left)
+        // 第 3 行: 朝右 (right)
+        const cols = 3, rows = 4;
+        let col = 1, row = 0; // 默认前
+        switch (playerDirection) {
+            case 'front': col = 1; row = 0; break;
+            case 'back':  col = 1; row = 1; break;
+            case 'left':  col = 1; row = 2; break;
+            case 'right': col = 1; row = 3; break;
+        }
+        // 走路时切换列做动画
+        if (walkFrame > 0) {
+            col = (col + walkFrame) % 3;
+        }
+        drawSpriteFrame(playerImg, col, row, cols, rows, ppx, ppy, TILE_SIZE);
+    } else {
+        // fallback
+        ctx.fillStyle = '#2ecc71';
+        ctx.fillRect(ppx + 4, ppy + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+        ctx.font = `${TILE_SIZE - 8}px serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('🧙', ppx + TILE_SIZE / 2, ppy + TILE_SIZE / 2);
+    }
 }
 
 // ---------- 点击交互 ----------
@@ -681,21 +761,24 @@ canvas.addEventListener('click', (e) => {
     const dist = Math.abs(mx - player.x) + Math.abs(my - player.y);
 
     if (entity && entity.isEnemy && dist === 1) {
-        // 攻击相邻敌人
         attackEntity(player, entity);
         processEnemyTurns();
         updateUI();
         drawGame();
     } else if (entity && entity.isItem && dist <= 1) {
-        // 拾取道具
         if (pickupItem(entity)) {
+            processEnemyTurns();
+            checkTile();
             updateUI();
             drawGame();
         }
     } else if (dist === 1 && map[my]?.[mx] !== TILE.WALL) {
-        // 移动
         const blocked = entities.some(e => e.isEnemy && e.x === mx && e.y === my);
         if (!blocked) {
+            if (mx < player.x) playerDirection = 'left';
+            else if (mx > player.x) playerDirection = 'right';
+            if (my < player.y) playerDirection = 'back';
+            else if (my > player.y) playerDirection = 'front';
             player.x = mx;
             player.y = my;
             processEnemyTurns();
@@ -708,9 +791,8 @@ canvas.addEventListener('click', (e) => {
 
 // ---------- 键盘控制 ----------
 document.addEventListener('keydown', (e) => {
-    if (gameState === 'gameover') return;
+    if (gameState === 'gameover' || gameState === 'loading') return;
 
-    // 数字键使用道具
     if (e.key >= '1' && e.key <= '9' && gameState === 'playing') {
         const idx = parseInt(e.key) - 1;
         if (idx < player.inventory.length) {
@@ -724,14 +806,14 @@ document.addEventListener('keydown', (e) => {
     let dx = 0, dy = 0;
     switch (e.key.toLowerCase()) {
         case 'w':
-        case 'arrowup': dy = -1; break;
+        case 'arrowup': dx = 0; dy = -1; playerDirection = 'back'; break;
         case 's':
-        case 'arrowdown': dy = 1; break;
+        case 'arrowdown': dx = 0; dy = 1; playerDirection = 'front'; break;
         case 'a':
-        case 'arrowleft': dx = -1; break;
+        case 'arrowleft': dx = -1; dy = 0; playerDirection = 'left'; break;
         case 'd':
-        case 'arrowright': dx = 1; break;
-        case ' ': // 等待
+        case 'arrowright': dx = 1; dy = 0; playerDirection = 'right'; break;
+        case ' ':
             processEnemyTurns();
             updateUI();
             drawGame();
@@ -747,7 +829,10 @@ document.addEventListener('keydown', (e) => {
     if (nx < 0 || nx >= MAP_WIDTH || ny < 0 || ny >= MAP_HEIGHT) return;
     if (map[ny][nx] === TILE.WALL) return;
 
-    // 检查是否有敌人
+    // 走路动画
+    walkFrame = 1;
+    setTimeout(() => { walkFrame = 0; drawGame(); }, 150);
+
     const enemy = entities.find(e => e.isEnemy && e.x === nx && e.y === ny);
     if (enemy) {
         attackEntity(player, enemy);
@@ -757,7 +842,6 @@ document.addEventListener('keydown', (e) => {
         return;
     }
 
-    // 检查是否有道具
     const item = entities.find(e => e.isItem && e.x === nx && e.y === ny);
     if (item) {
         player.x = nx;
@@ -771,7 +855,6 @@ document.addEventListener('keydown', (e) => {
         return;
     }
 
-    // 移动
     player.x = nx;
     player.y = ny;
     processEnemyTurns();
@@ -787,8 +870,6 @@ function processEnemyTurns() {
             enemyTurn(e);
         }
     }
-
-    // 检查玩家是否在敌人回合后死亡
     if (player.hp <= 0) {
         gameOver();
         updateUI();
@@ -811,7 +892,6 @@ function restartGame() {
         level: 1, xp: 0, xpToLevel: 30,
         gold: 0,
         inventory: [], maxInventory: 5,
-        color: '#2ecc71',
     };
     floor = 1;
     turn = 0;
@@ -832,12 +912,17 @@ function restartGame() {
 document.getElementById('restart-btn').addEventListener('click', restartGame);
 
 // ---------- 启动游戏 ----------
-function init() {
+async function init() {
+    addMessage('🎨 正在加载精灵图...', 'info');
+    await preloadSprites();
+    addMessage('✅ 加载完成！', 'info');
+
+    gameState = 'playing';
     generateMap();
     updateUI();
     drawGame();
     addMessage('⚔️ 欢迎来到地牢深渊！探索地牢，击败怪物，变得更强！', 'info');
-    addMessage('💡 使用 WASD 或方向键移动，点击敌人攻击，数字键使用道具', 'info');
+    addMessage('💡 使用 WASD 或方向键移动', 'info');
 }
 
 init();
